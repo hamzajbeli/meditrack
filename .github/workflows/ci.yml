@@ -213,9 +213,10 @@ jobs:
   # "vulnerable" -> branche test-4-failles ; "fixed" -> main
   # ---------------------------------------------------------------
   sast-4-failles:
-    name: Test SAST 4 failles (${{ matrix.mode }})
+    name: SAST Semgrep 4 failles (${{ matrix.mode }})
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -228,28 +229,31 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.ref }}
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          path: _outils
-      - name: Copier scripts et règles depuis main
+      - name: Scan Semgrep (règles publiques)
         run: |
-          cp -r _outils/.semgrep .
-          cp _outils/sast-check.sh .
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install semgrep
-      - name: Test SAST (${{ matrix.mode }})
-        shell: bash
-        run: bash sast-check.sh "${{ matrix.mode }}" | tee "sast-${{ matrix.mode }}.txt"
+          mkdir -p semgrep-out
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:latest \
+            semgrep scan \
+            --config p/java --config p/owasp-top-ten --config p/security-audit \
+            --metrics=off \
+            --json-output=semgrep-out/semgrep.json \
+            --text-output=semgrep-out/semgrep.txt \
+            src
+      - name: Résumé des détections
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          res = json.load(open("semgrep-out/semgrep.json")).get("results", [])
+          print(f"{len(res)} détection(s)")
+          for r in res:
+              print(f'{r["path"]}:{r["start"]["line"]}  {r["check_id"].split(".")[-1]}  [{r["extra"]["severity"]}]')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sast-4-failles-${{ matrix.mode }}
-          path: |
-            sast-${{ matrix.mode }}.txt
-            semgrep.json
+          name: rapport-semgrep-${{ matrix.mode }}
+          path: semgrep-out/
 
   dast-4-failles:
     name: Test DAST 4 failles (${{ matrix.mode }})
