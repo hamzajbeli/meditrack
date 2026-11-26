@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      vulnerable_ref:
+        description: "Branche qui contient les 4 failles (tests SAST/DAST)"
+        default: test-4-failles
 
 permissions:
   contents: read
@@ -200,6 +204,104 @@ jobs:
         with:
           name: rapport-zap
           path: zap-out/zap-report.html
+      - name: Arrêter l'application
+        if: always()
+        run: docker compose down -v
+
+  # ---------------------------------------------------------------
+  # Tests des 4 failles : lancés uniquement a la main (Run workflow)
+  # "vulnerable" -> branche test-4-failles ; "fixed" -> main
+  # ---------------------------------------------------------------
+  sast-4-failles:
+    name: Test SAST 4 failles (${{ matrix.mode }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: vulnerable
+            ref: ${{ inputs.vulnerable_ref || 'test-4-failles' }}
+          - mode: fixed
+            ref: main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _outils
+      - name: Copier scripts et règles depuis main
+        run: |
+          cp -r _outils/.semgrep .
+          cp _outils/sast-check.sh .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install semgrep
+      - name: Test SAST (${{ matrix.mode }})
+        shell: bash
+        run: bash sast-check.sh "${{ matrix.mode }}" | tee "sast-${{ matrix.mode }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sast-4-failles-${{ matrix.mode }}
+          path: |
+            sast-${{ matrix.mode }}.txt
+            semgrep.json
+
+  dast-4-failles:
+    name: Test DAST 4 failles (${{ matrix.mode }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DAST_USER: ${{ secrets.ZAP_USER }}
+      DAST_PASSWORD: ${{ secrets.ZAP_PASSWORD }}
+      BASE_URL: http://localhost:8081
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: vulnerable
+            ref: ${{ inputs.vulnerable_ref || 'test-4-failles' }}
+          - mode: fixed
+            ref: main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _outils
+      - name: Copier le script depuis main
+        run: cp _outils/dast-checks.sh .
+      - name: Créer le fichier .env de démonstration
+        run: |
+          echo "DB_USER=${{ secrets.DB_USER }}" > .env
+          echo "DB_PASSWORD=${{ secrets.DB_PASSWORD }}" >> .env
+      - name: Lancer l'application
+        run: docker compose up -d --build
+      - name: Attendre que l'application accepte l'authentification
+        run: |
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -u "$DAST_USER:$DAST_PASSWORD" "$BASE_URL/api/me/dossier" || true)
+            echo "Tentative $i : code HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 5
+          done
+          docker compose logs app --tail 50
+          exit 1
+      - name: Test DAST (${{ matrix.mode }})
+        shell: bash
+        run: bash dast-checks.sh "${{ matrix.mode }}" | tee "dast-${{ matrix.mode }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dast-4-failles-${{ matrix.mode }}
+          path: dast-${{ matrix.mode }}.txt
       - name: Arrêter l'application
         if: always()
         run: docker compose down -v
